@@ -4,12 +4,12 @@ helper tolerates None and junk.
 The generic helpers (safe nested access, numbers, the '*****' masks, text,
 dates, lakh salaries, HTML -> text) have the same semantics as
 hirist/shared.py — hirist.tech is iimjobs' sister board on the same job
-service. They live here so the iimjobs package stands alone (it ships as
-its own open-source repo, which must not pull in other sites' modules).
-The rest is iimjobs-only: its links, UTC timestamps, the cleanups its
-feeds need (experience suffixes in titles, ad-server-wrapped apply links,
-placeholder logos) and the course fee / duration readers of iimjobs
-Learning."""
+service. The ones every site shares come from scraper_utils and the rest live
+here (the iimjobs package ships as its own open-source repo, which must not
+pull in other sites' modules). The rest is iimjobs-only: its links, UTC
+timestamps, the cleanups its feeds need (experience suffixes in titles,
+ad-server-wrapped apply links, placeholder logos) and the course fee /
+duration readers of iimjobs Learning."""
 import html as html_lib
 import re
 from datetime import datetime, timedelta, timezone
@@ -17,56 +17,11 @@ from html.parser import HTMLParser
 from urllib.parse import parse_qsl, quote, urlencode, urlparse, urlunparse
 
 from iimjobs import refdata
-
-# ---- safe access ---------------------------------------------------------------------------
-
-def g(obj, *path, default=None):
-    """Safe nested get: g(d, "a", "b", 0) -> d["a"]["b"][0] or default."""
-    for step in path:
-        if isinstance(step, int):
-            if not isinstance(obj, list) or not -len(obj) <= step < len(obj):
-                return default
-            obj = obj[step]
-        else:
-            if not isinstance(obj, dict):
-                return default
-            obj = obj.get(step)
-        if obj is None:
-            return default
-    return obj
-
-def as_list(value):
-    return value if isinstance(value, list) else []
-
-def as_dict(value):
-    return value if isinstance(value, dict) else {}
-
+from scraper_utils.text import html_to_text
+from scraper_utils.values import as_dict, as_list, count, g, num, to_int_round as to_int, year
 
 # ---- numbers -------------------------------------------------------------------------------
 
-def num(value):
-    """int / float / numeric string ('1,234.5') -> float; bool, junk, NaN,
-    the site's '*****' masks -> None."""
-    if value is None or isinstance(value, bool):
-        return None
-    if isinstance(value, (int, float)):
-        return float(value) if value == value else None
-    try:
-        out = float(str(value).strip().replace(",", ""))
-    except ValueError:
-        return None
-    return out if out == out else None
-
-def to_int(value):
-    out = num(value)
-    return int(round(out)) if out is not None else None
-
-def count(value):
-    """A non-negative count; negatives -> 0; the logged-out '*****' mask -> None."""
-    out = to_int(value)
-    if out is None:
-        return None
-    return out if out >= 0 else 0
 
 def flag(value):
     """The site's 0/1 (also '0'/'1', true/false) -> bool; None stays None."""
@@ -87,11 +42,6 @@ def rating(value):
     """A 0-5 star rating rounded to 1 place; 0 / missing -> None."""
     out = num(value)
     return round(out, 1) if out else None
-
-def year(value):
-    """A founding / batch year: 4-digit int, else None (the site stores 0 for unknown)."""
-    out = to_int(value)
-    return out if out and 1000 <= out <= 2100 else None
 
 
 # ---- text ----------------------------------------------------------------------------------
@@ -192,56 +142,6 @@ _BLOCK_TAGS = {"p", "div", "br", "li", "ul", "ol", "h1", "h2", "h3", "h4", "h5",
 
 _SKIP_TAGS = {"script", "style", "noscript", "template", "head"}
 
-class _TextExtractor(HTMLParser):
-    def __init__(self):
-        super().__init__(convert_charrefs=True)
-        self.parts = []
-        self._skip = 0
-
-    def handle_starttag(self, tag, attrs):
-        if tag in _SKIP_TAGS:
-            self._skip += 1
-        elif tag == "li":
-            self.parts.append("\n- ")
-        elif tag == "br":
-            self.parts.append("\n")
-        elif tag in _BLOCK_TAGS:
-            self.parts.append("\n")
-
-    def handle_endtag(self, tag):
-        if tag in _SKIP_TAGS:
-            self._skip = max(0, self._skip - 1)
-        elif tag in ("li", "br"):
-            return
-        elif tag in ("ul", "ol"):
-            self.parts.append("\n\n")      # a list ends its paragraph
-        elif tag in _BLOCK_TAGS:
-            self.parts.append("\n")
-
-    def handle_data(self, data):
-        if not self._skip:
-            self.parts.append(data)
-
-def html_to_text(value):
-    """An HTML fragment -> readable plain text: block elements become line
-    breaks, list items get a dash, runs of blank lines collapse."""
-    value = value if isinstance(value, str) else None
-    if not value:
-        return None
-    if "<" not in value:
-        return multiline(value)
-    parser = _TextExtractor()
-    try:
-        parser.feed(value)
-        parser.close()
-    except Exception:
-        return multiline(re.sub(r"<[^>]+>", " ", value))
-    raw = "".join(parser.parts).replace("\xa0", " ")
-    lines = [" ".join(line.split()) for line in raw.splitlines()]
-    out = "\n".join(lines)
-    out = re.sub(r"\n{3,}", "\n\n", out)
-    out = re.sub(r"\n\n(- )", r"\n\1", out).strip()   # list items stay tight
-    return out or None
 
 def html_fragment(value):
     """The job description as the site stores it (an HTML fragment); '' / None -> None."""

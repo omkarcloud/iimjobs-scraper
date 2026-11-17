@@ -536,3 +536,65 @@ def test_recruiters_courses_lookups(offline):
     assert lookups.industries()["count"] == 71
     out = lookups.autocomplete("cred")
     assert out["suggestions"][0]["name"] == "Credit Analysis" and out["suggestions"][0]["skill"]["id"] == 367
+
+
+# ---- egress: the gateway first, the residential exit on the last retry --------------------------------
+
+def test_last_retry_rides_the_fallback_exit(monkeypatch):
+    import config
+    asked, sessions = [], []
+
+    def proxy(fallback=False):
+        asked.append(fallback)
+        return "http://user:pass@resi:1" if fallback else "gateway:in"
+
+    class Sess:
+        def __init__(self, exit):
+            self.exit, self.headers = exit, {}
+
+        def close(self):
+            pass
+
+    def new_session(exit, impersonate=None):
+        sessions.append(exit)
+        return Sess(exit)
+
+    monkeypatch.setattr(config, "iimjobs_proxy", proxy)
+    monkeypatch.setattr(config, "IIMJOBS_MAX_ATTEMPTS", 3)
+    monkeypatch.setattr(fetch.egress, "new_session", new_session)
+    monkeypatch.setattr(fetch.time, "sleep", lambda s: None)
+    monkeypatch.setattr(fetch, "_local", fetch.threading.local())
+
+    # healthy: one gateway session serves call after call
+    assert [fetch._attempts("x", lambda s: s.exit) for _ in range(3)] == ["gateway:in"] * 3
+    assert sessions == ["gateway:in"] and asked == [False]
+
+    # the gateway refuses twice: the last retry rides the residential exit
+    seen = []
+
+    def send(sess):
+        seen.append(sess.exit)
+        if sess.exit == "gateway:in":
+            raise fetch.IimjobsBlocked("HTTP 403")
+        return "ok"
+
+    assert fetch._attempts("x", send) == "ok"
+    assert seen == ["gateway:in", "gateway:in", "http://user:pass@resi:1"] and asked[-3:] == [False, False, True]
+    # ...and the thread does not keep it: the next call starts on the gateway again
+    assert fetch._attempts("x", lambda s: s.exit) == "gateway:in"
+    # a NotFound is never retried
+    with pytest.raises(fetch.IimjobsNotFound):
+        fetch._attempts("x", lambda s: (_ for _ in ()).throw(fetch.IimjobsNotFound("gone")))
+    # every exit failing surfaces the last error
+    with pytest.raises(fetch.IimjobsUpstreamError):
+        fetch._attempts("x", lambda s: (_ for _ in ()).throw(fetch.IimjobsBlocked("HTTP 429")))
+    assert getattr(fetch._local, "exit", None) is None
+
+
+def test_service_exit_is_the_mumbai_gateway():
+    import config
+    if not hasattr(config, "IIMJOBS_FALLBACK_PROXY_COUNTRY"):
+        pytest.skip("open-source kit: its config has one IIMJOBS_PROXY")
+    assert config.iimjobs_proxy() == "gateway:in" and fetch.egress.gateway_country(config.iimjobs_proxy()) == "in"
+    assert fetch.egress.exit_country(config.iimjobs_proxy(fallback=True)) == "in"       # a proxy URL pinned to India
+    assert not config.gateway_exit(config.iimjobs_proxy(fallback=True))

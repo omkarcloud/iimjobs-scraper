@@ -18,15 +18,8 @@ from marshmallow import ValidationError, fields, validate, validates_schema
 
 from schema_fields import BaseSchema, Flag, PageField, PageSizeField, QueryField, RefField, StrippedString
 from iimjobs import refdata, refs
+from scraper_utils.schema import max_length as _max_length
 
-
-def _max_length(n):
-    """validate.Length(max=n) that tolerates the None StrippedString returns
-    for an empty value (marshmallow runs validators on it; len(None) is a 500)."""
-    def check(value):
-        if value is not None and len(value) > n:
-            raise ValidationError(f"Longer than maximum length {n}.")
-    return check
 
 class _OptionalRef(RefField):
     def __init__(self, **kwargs):
